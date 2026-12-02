@@ -1,0 +1,65 @@
+version: '3'
+
+vars:
+  PROFILE: release
+  INSTALL_DIR: /Applications
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  dev:
+    desc: Build and run the desktop app in development mode
+    interactive: true
+    cmds:
+      - cargo run --locked
+
+  build:
+    desc: Build the development binary
+    cmds:
+      - cargo build --locked
+
+  release:
+    desc: Build the optimized release binary
+    cmds:
+      - cargo build --locked --release
+
+  test:
+    desc: Run Rust tests
+    cmds:
+      - cargo test --locked
+
+  check:
+    desc: Check formatting, run Clippy, and run tests
+    cmds:
+      - cargo fmt --all --check
+      - cargo clippy --locked --all-targets -- -D warnings
+      - task: test
+
+  fmt:
+    desc: Format Rust source files
+    cmds:
+      - cargo fmt --all
+
+  package:
+    desc: Build and sign dist/Cove.app (PROFILE=release or debug)
+    cmds:
+      - sh scripts/package.sh {{.PROFILE | shellQuote}}
+
+  icons:
+    desc: Regenerate app and menu bar icons from the logo (requires ImageMagick)
+    cmds:
+      - sh scripts/generate-icons.sh
+
+  install:
+    desc: Build and copy Cove.app into Applications (PROFILE=release or debug)
+    cmds:
+      - task: package
+      - mkdir -p {{.INSTALL_DIR | shellQuote}}
+      - ditto dist/Cove.app {{printf "%s/Cove.app" .INSTALL_DIR | shellQuote}}
+      - touch {{printf "%s/Cove.app" .INSTALL_DIR | shellQuote}}
+      - |
+        if ! /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f {{printf "%s/Cove.app" .INSTALL_DIR | shellQuote}}; then
+          printf '%s\n' 'Cove installed, but macOS icon registration failed. Finder may retain its cached icon.' >&2
+        fi
