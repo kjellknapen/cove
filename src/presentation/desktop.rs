@@ -23,11 +23,11 @@ use std::{
     time::Duration,
 };
 
-pub const INK: Color32 = Color32::from_rgb(20, 20, 20);
-pub const PAPER: Color32 = Color32::from_rgb(229, 228, 224);
-pub const CARD: Color32 = Color32::from_rgb(246, 245, 241);
-pub const BLUE: Color32 = Color32::from_rgb(157, 199, 255);
-const MUTED: Color32 = Color32::from_rgb(100, 105, 102);
+pub const INK: Color32 = Color32::from_rgb(21, 21, 21);
+pub const PAPER: Color32 = Color32::from_rgb(228, 227, 224);
+pub const CARD: Color32 = Color32::from_rgb(244, 243, 240);
+pub const BLUE: Color32 = Color32::from_rgb(156, 201, 255);
+const MUTED: Color32 = Color32::from_rgb(74, 78, 75);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -215,7 +215,7 @@ impl Desktop {
         let inner = header.shrink2(egui::vec2(28.0, 0.0));
         let logo = egui::Rect::from_center_size(
             egui::pos2(inner.left() + 13.0, header.center().y),
-            egui::vec2(26.0, 23.1),
+            egui::vec2(34.67, 34.67),
         );
         ui.painter().image(
             self.logo.id(),
@@ -229,13 +229,24 @@ impl Desktop {
             0.0,
             egui::TextFormat::simple(display_font(29.0), Color32::WHITE),
         );
-        wordmark.append(".", 0.0, egui::TextFormat::simple(display_font(29.0), BLUE));
         let galley = ui.painter().layout_job(wordmark);
         let text_position = egui::pos2(
             logo.right() + 10.0,
             header.center().y - galley.mesh_bounds.center().y,
         );
-        let brand = logo.union(galley.mesh_bounds.translate(text_position.to_vec2()));
+        let wordmark_bounds = galley.mesh_bounds.translate(text_position.to_vec2());
+        let brand = logo.union(wordmark_bounds);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(
+                    wordmark_bounds.right() + 29.0 * 0.07,
+                    wordmark_bounds.bottom() - 29.0 * 0.17,
+                ),
+                egui::vec2(29.0 * 0.17, 29.0 * 0.17),
+            ),
+            0,
+            BLUE,
+        );
         ui.painter().galley(text_position, galley, Color32::WHITE);
         ui.interact(brand, ui.scope_id().with("brand"), egui::Sense::hover())
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Cove"));
@@ -364,12 +375,12 @@ impl Desktop {
                     Some(Harness::Codex),
                     Some(Harness::ClaudeCode),
                 ] {
-                    if outline_button(
-                        ui,
-                        harness.map_or("ALL", Harness::label),
-                        self.harness == harness,
-                    )
-                    .clicked()
+                    if ui
+                        .selectable_label(
+                            self.harness == harness,
+                            mono(harness.map_or("ALL", Harness::label), 10.0, INK),
+                        )
+                        .clicked()
                     {
                         self.harness = harness;
                     }
@@ -543,7 +554,7 @@ impl Desktop {
                 {
                     self.open(ticket, ui.ctx());
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ticket.column() != Column::Done
                         && outline_button(ui, "DONE", false)
                             .on_hover_text("Accept this work as finished")
@@ -616,7 +627,7 @@ impl Desktop {
                             ui.label("For the standard setup this is ~/code/cairn, not the project where you run Cairn. The local host uses port 4317.");
                             ui.horizontal(|ui| {
                                 ui.label(mono("LIBRARY FOLDER", 11.0, INK));
-                                ui.add(egui::TextEdit::singleline(&mut self.root_input).desired_width(470.0).hint_text("/absolute/path/to/cairn"));
+                                ui.add(egui::TextEdit::singleline(&mut self.root_input).font(FontId::monospace(14.0)).min_size(egui::vec2(0.0, 44.0)).desired_width(400.0).hint_text("/absolute/path/to/cairn"));
                                 ui.label(mono("PORT", 11.0, INK));
                                 ui.add(egui::DragValue::new(&mut self.settings.cairn_port).range(1..=65535));
                             });
@@ -779,18 +790,19 @@ impl eframe::App for Desktop {
         let (body, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let inner = body.shrink(28.0);
         let painter = ui.painter().with_clip_rect(body);
-        for index in 0..=(inner.width() / 64.0).ceil() as i32 {
-            let x = inner.left() + index as f32 * 64.0;
+        let grid_stroke = Stroke::new(1.0, INK.gamma_multiply(0.14));
+        for index in 0..=(inner.width() / 80.0).ceil() as i32 {
+            let x = inner.left() + index as f32 * 80.0;
             painter.line_segment(
                 [egui::pos2(x, body.top()), egui::pos2(x, body.bottom())],
-                Stroke::new(0.5, Color32::from_rgb(195, 195, 190)),
+                grid_stroke,
             );
         }
-        for index in 0..=(body.height() / 64.0).ceil() as i32 {
-            let y = body.top() + index as f32 * 64.0;
+        for index in 0..=(body.height() / 80.0).ceil() as i32 {
+            let y = body.top() + index as f32 * 80.0;
             painter.line_segment(
                 [egui::pos2(inner.left(), y), egui::pos2(inner.right(), y)],
-                Stroke::new(0.5, Color32::from_rgb(195, 195, 190)),
+                grid_stroke,
             );
         }
         let footer =
@@ -875,24 +887,29 @@ fn configure(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "display".into(),
-        Arc::new(egui::FontData::from_static(include_bytes!(
-            "../../assets/fonts/ChakraPetch-Bold.ttf"
-        ))),
+        Arc::new(egui::FontData::from_static(super::branding::DISPLAY_FONT)),
     );
     fonts
         .families
         .insert(FontFamily::Name("display".into()), vec!["display".into()]);
     fonts.font_data.insert(
         "mono".into(),
-        Arc::new(egui::FontData::from_static(include_bytes!(
-            "../../assets/fonts/ShareTechMono-Regular.ttf"
-        ))),
+        Arc::new(egui::FontData::from_static(super::branding::MONO_FONT)),
     );
     fonts
         .families
         .get_mut(&FontFamily::Monospace)
         .unwrap()
         .insert(0, "mono".into());
+    fonts.font_data.insert(
+        "body".into(),
+        Arc::new(egui::FontData::from_static(super::branding::BODY_FONT)),
+    );
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "body".into());
     ctx.set_fonts(fonts);
     let mut style = egui::Style {
         visuals: egui::Visuals::light(),
@@ -900,17 +917,21 @@ fn configure(ctx: &egui::Context) {
     };
     style.visuals.panel_fill = PAPER;
     style.visuals.window_fill = CARD;
+    style.visuals.text_edit_bg_color = Some(CARD);
     style.visuals.override_text_color = Some(INK);
     style.visuals.selection.bg_fill = BLUE;
+    style.visuals.selection.stroke = Stroke::new(1.0, INK);
     for widget in [
         &mut style.visuals.widgets.inactive,
         &mut style.visuals.widgets.hovered,
         &mut style.visuals.widgets.active,
         &mut style.visuals.widgets.noninteractive,
+        &mut style.visuals.widgets.open,
     ] {
         widget.corner_radius = CornerRadius::ZERO;
         widget.bg_stroke = Stroke::new(1.0, INK);
     }
+    style.visuals.widgets.inactive.bg_fill = CARD;
     style.spacing.button_padding = egui::vec2(7.0, 5.0);
     style.animation_time = 0.0;
     ctx.set_theme(egui::Theme::Light);
@@ -925,21 +946,63 @@ fn display_font(size: f32) -> FontId {
 }
 
 fn outline_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    ui.add(
-        egui::Button::new(mono(label, 10.0, if selected { CARD } else { INK }))
-            .min_size(egui::vec2(0.0, 28.0))
-            .fill(if selected { INK } else { CARD })
-            .stroke(Stroke::new(1.0, INK))
-            .corner_radius(0),
-    )
+    let background = ui.painter().add(egui::Shape::Noop);
+    let text_color = if !ui.is_enabled() {
+        if selected { CARD } else { MUTED }
+    } else if selected {
+        Color32::WHITE
+    } else {
+        INK
+    };
+    let width = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::monospace(12.0), text_color)
+        .size()
+        .x
+        + 44.0;
+    let response = ui.add(
+        egui::Button::new(mono(label, 12.0, text_color))
+            .min_size(egui::vec2(width, 44.0))
+            .frame(false),
+    );
+    let fill = if selected {
+        INK
+    } else if response.hovered() && ui.is_enabled() {
+        BLUE
+    } else {
+        CARD
+    };
+    ui.painter().set(
+        background,
+        egui::Shape::convex_polygon(
+            super::branding::chamfer(response.rect.shrink(0.5)),
+            fill,
+            Stroke::new(1.0, INK),
+        ),
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(3.0),
+            0,
+            Stroke::new(
+                2.0,
+                if ui.visuals().override_text_color == Some(Color32::WHITE) {
+                    BLUE
+                } else {
+                    INK
+                },
+            ),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
 }
 
 fn column_color(column: Column) -> Color32 {
     match column {
         Column::NeedsYou | Column::Review => BLUE,
         Column::Working => INK,
-        Column::Paused => Color32::from_rgb(161, 151, 132),
-        Column::Done => Color32::from_rgb(123, 129, 123),
+        Column::Paused | Column::Done => Color32::from_rgb(122, 127, 123),
     }
 }
 
@@ -1067,6 +1130,99 @@ mod tests {
     }
 
     #[test]
+    fn chamfered_controls_keep_keyboard_activation_and_disabled_state() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut center = egui::Pos2::ZERO;
+        for (frame, (enabled, selected)) in [
+            (true, false),
+            (true, false),
+            (true, false),
+            (false, false),
+            (true, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let events = match frame {
+                1 => vec![egui::Event::PointerMoved(center)],
+                2 | 3 => vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => Vec::new(),
+            };
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if !enabled {
+                        ui.disable();
+                    }
+                    let response = outline_button(ui, "OPEN", selected);
+                    center = response.rect.center();
+                    assert!(response.rect.height() >= 44.0);
+                    assert!(response.rect.width() >= 72.0);
+                    if frame == 1 {
+                        response.request_focus();
+                    }
+                    assert_eq!(response.clicked(), frame == 2);
+                },
+            );
+            let fill = match frame {
+                1 | 2 => BLUE,
+                3 => CARD.gamma_multiply(ctx.style_of(egui::Theme::Light).visuals.disabled_alpha),
+                4 => INK,
+                _ => CARD,
+            };
+            assert!(
+                output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                    egui::Shape::Path(path) if path.closed && path.points.len() == 5
+                        && path.fill == fill
+                )),
+                "Missing chamfered background in frame {frame}"
+            );
+            if frame == 2 {
+                assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                    egui::Shape::Rect(rect) if rect.stroke.width == 2.0 && rect.stroke.color == INK
+                )));
+            }
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn brand_text_pairings_have_readable_contrast() {
+        fn luminance(color: Color32) -> f64 {
+            let linear = |channel: u8| {
+                let channel = f64::from(channel) / 255.0;
+                if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+        }
+        for (text, background) in [
+            (INK, BLUE),
+            (INK, PAPER),
+            (INK, CARD),
+            (MUTED, PAPER),
+            (MUTED, CARD),
+            (Color32::WHITE, INK),
+        ] {
+            let (a, b) = (luminance(text), luminance(background));
+            assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+        }
+    }
+
+    #[test]
     fn header_navigation_and_brand_remain_centered_at_different_widths() {
         let ctx = egui::Context::default();
         configure(&ctx);
@@ -1104,7 +1260,7 @@ mod tests {
                         _ => None,
                     })
                     .unwrap();
-                let wordmark = text_bounds(&output.shapes, "COVE.");
+                let wordmark = text_bounds(&output.shapes, "COVE");
                 assert!((logo.center().y - wordmark.center().y).abs() <= 0.1);
                 output.textures_delta.clear();
             }

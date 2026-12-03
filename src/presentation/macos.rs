@@ -9,15 +9,17 @@ use crate::{
 use eframe::egui;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSFont,
-    NSImage, NSImageView, NSPanel, NSPasteboard, NSPasteboardTypeString, NSScreen, NSTextField,
-    NSTitlePosition, NSView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSBox, NSBoxType, NSButton,
+    NSColor, NSFont, NSImage, NSImageView, NSPanel, NSPasteboard, NSPasteboardTypeString, NSScreen,
+    NSTextField, NSTitlePosition, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use std::{
     cell::RefCell,
+    ffi::c_void,
     sync::{
         Arc,
         mpsc::{self, Receiver},
@@ -28,6 +30,52 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem},
 };
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGDataProviderCreateWithCFData(data: *const c_void) -> *const c_void;
+    fn CGFontCreateWithDataProvider(provider: *const c_void) -> *const c_void;
+}
+
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    fn CTFontManagerRegisterGraphicsFont(font: *const c_void, error: *mut *const c_void) -> bool;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(value: *const c_void);
+}
+
+define_class!(
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Retained<NSColor>]
+    struct ButtonBackground;
+
+    impl ButtonBackground {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let bounds = self.bounds();
+            let points = super::branding::chamfer(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(bounds.size.width as f32, bounds.size.height as f32),
+            ));
+            let path = NSBezierPath::bezierPath();
+            for (index, point) in points.iter().enumerate() {
+                let point = NSPoint::new(point.x as f64, bounds.size.height - point.y as f64);
+                if index == 0 {
+                    path.moveToPoint(point);
+                } else {
+                    path.lineToPoint(point);
+                }
+            }
+            path.closePath();
+            self.ivars().setFill();
+            path.fill();
+        }
+    }
+);
 
 #[derive(Clone, Copy)]
 pub enum NativeAction {
@@ -90,6 +138,9 @@ pub struct NativeDesktop {
 impl NativeDesktop {
     pub fn new(context: egui::Context, integrate_vale: bool) -> Result<Self> {
         let mtm = MainThreadMarker::new().ok_or("Desktop must start on the main thread")?;
+        if let Err(error) = register_fonts() {
+            eprintln!("Cove fonts: {error}");
+        }
         let allocated = PanelActions::alloc(mtm).set_ivars(ActionState {
             actions: RefCell::new(Vec::new()),
             context: context.clone(),
@@ -257,18 +308,33 @@ impl NativeDesktop {
                     &NSData::with_bytes(super::branding::MARK),
                 ) {
                     let mark = NSImageView::imageViewWithImage(&image, mtm);
-                    mark.setFrame(rect(26.0, height - 50.0, 26.0, 23.1));
+                    mark.setFrame(rect(22.0, height - 56.0, 34.67, 34.67));
                     view.addSubview(&mark);
                 }
-                label(
+                let wordmark = label(
                     &view,
-                    "COVE.",
+                    "COVE",
                     rect(64.0, height - 56.0, 150.0, 36.0),
                     30.0,
                     color(255, 255, 255),
                     false,
                     mtm,
                 );
+                wordmark.setFont(Some(&font("ChakraPetch-Bold", 30.0)));
+                wordmark.sizeToFit();
+                let wordmark_frame = wordmark.frame();
+                let square = NSBox::new(mtm);
+                square.setFrame(rect(
+                    wordmark_frame.origin.x + wordmark_frame.size.width + 2.1,
+                    height - 48.0,
+                    5.1,
+                    5.1,
+                ));
+                square.setBoxType(NSBoxType::Custom);
+                square.setTitlePosition(NSTitlePosition::NoTitle);
+                square.setBorderWidth(0.0);
+                square.setFillColor(&color(156, 201, 255));
+                view.addSubview(&square);
                 button(
                     &view,
                     &format!("{:02} WAITING", tickets.len()),
@@ -284,7 +350,7 @@ impl NativeDesktop {
                         "ALL CLEAR / Nothing needs your attention.",
                         rect(27.0, 60.0, width - 54.0, 28.0),
                         13.0,
-                        color(157, 199, 255),
+                        color(156, 201, 255),
                         true,
                         mtm,
                     );
@@ -309,7 +375,7 @@ impl NativeDesktop {
                         ),
                         rect(left, y + 118.0, width - 84.0, 20.0),
                         11.0,
-                        color(157, 199, 255),
+                        color(156, 201, 255),
                         true,
                         mtm,
                     );
@@ -327,7 +393,7 @@ impl NativeDesktop {
                         ticket.reason(),
                         rect(left, y + 52.0, width - 84.0, 23.0),
                         13.0,
-                        color(171, 176, 171),
+                        color(168, 173, 169),
                         false,
                         mtm,
                     );
@@ -389,7 +455,7 @@ impl NativeDesktop {
                         ),
                         rect(22.0, height - 33.0, width - 110.0, 18.0),
                         11.0,
-                        color(157, 199, 255),
+                        color(156, 201, 255),
                         true,
                         mtm,
                     );
@@ -443,7 +509,7 @@ impl NativeDesktop {
                     .count();
                 button(
                     &view,
-                    &format!("COVE.  /  {waiting:02} NEED YOU  >"),
+                    &format!("COVE  /  {waiting:02} NEED YOU  >"),
                     rect(8.0, 8.0, width - 16.0, height - 16.0),
                     -3,
                     false,
@@ -542,9 +608,16 @@ fn island_view(width: f64, height: f64, mtm: MainThreadMarker) -> Retained<NSVie
     background.setBoxType(NSBoxType::Custom);
     background.setTitlePosition(NSTitlePosition::NoTitle);
     background.setBorderWidth(0.0);
-    background.setCornerRadius(18.0);
-    background.setFillColor(&color(20, 20, 20));
+    background.setCornerRadius(24.0);
+    background.setFillColor(&color(21, 21, 21));
     view.addSubview(&background);
+    let top = NSBox::new(mtm);
+    top.setFrame(rect(0.0, height - 24.0, width, 24.0));
+    top.setBoxType(NSBoxType::Custom);
+    top.setTitlePosition(NSTitlePosition::NoTitle);
+    top.setBorderWidth(0.0);
+    top.setFillColor(&color(21, 21, 21));
+    view.addSubview(&top);
     view
 }
 
@@ -568,18 +641,19 @@ fn label(
     text_color: Retained<NSColor>,
     mono: bool,
     mtm: MainThreadMarker,
-) {
+) -> Retained<NSTextField> {
     let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     label.setFrame(frame);
     label.setTextColor(Some(&text_color));
     let font = if mono {
         mono_font(size)
     } else {
-        NSFont::boldSystemFontOfSize(size)
+        font("Inter-Regular", size)
     };
     label.setFont(Some(&font));
     label.setMaximumNumberOfLines(1);
     view.addSubview(&label);
+    label
 }
 
 fn button(
@@ -591,18 +665,14 @@ fn button(
     target: &PanelActions,
     mtm: MainThreadMarker,
 ) {
-    let background = NSBox::new(mtm);
-    background.setFrame(frame);
-    background.setBoxType(NSBoxType::Custom);
-    background.setTitlePosition(NSTitlePosition::NoTitle);
-    background.setBorderWidth(0.0);
-    background.setCornerRadius(6.0);
     let fill = if primary {
-        color(157, 199, 255)
+        color(156, 201, 255)
     } else {
-        color(55, 55, 55)
+        color(58, 58, 58)
     };
-    background.setFillColor(&fill);
+    let background = ButtonBackground::alloc(mtm).set_ivars(fill);
+    let background: Retained<ButtonBackground> =
+        unsafe { msg_send![super(background), initWithFrame: frame] };
     view.addSubview(&background);
     let button = unsafe {
         NSButton::buttonWithTitle_target_action(
@@ -617,7 +687,7 @@ fn button(
     button.setBordered(false);
     button.setFont(Some(&mono_font(11.0)));
     let tint = if primary {
-        color(20, 20, 20)
+        color(21, 21, 21)
     } else {
         color(255, 255, 255)
     };
@@ -626,8 +696,45 @@ fn button(
 }
 
 fn mono_font(size: f64) -> Retained<NSFont> {
-    NSFont::fontWithName_size(&NSString::from_str("Menlo-Regular"), size)
+    font("JetBrainsMono-Regular", size)
+}
+
+fn font(name: &str, size: f64) -> Retained<NSFont> {
+    NSFont::fontWithName_size(&NSString::from_str(name), size)
         .unwrap_or_else(|| NSFont::systemFontOfSize(size))
+}
+
+fn register_fonts() -> Result<()> {
+    for (name, bytes) in [
+        ("ChakraPetch-Bold", super::branding::DISPLAY_FONT),
+        ("Inter-Regular", super::branding::BODY_FONT),
+        ("JetBrainsMono-Regular", super::branding::MONO_FONT),
+    ] {
+        if NSFont::fontWithName_size(&NSString::from_str(name), 14.0).is_some() {
+            continue;
+        }
+        let data = NSData::with_bytes(bytes);
+        unsafe {
+            let provider = CGDataProviderCreateWithCFData(Retained::as_ptr(&data).cast());
+            if provider.is_null() {
+                return Err(format!("Could not load {name}").into());
+            }
+            let graphics_font = CGFontCreateWithDataProvider(provider);
+            CFRelease(provider);
+            if graphics_font.is_null() {
+                return Err(format!("Invalid font {name}").into());
+            }
+            let registered = CTFontManagerRegisterGraphicsFont(graphics_font, std::ptr::null_mut());
+            CFRelease(graphics_font);
+            if !registered {
+                return Err(format!("Could not register {name}").into());
+            }
+        }
+        if NSFont::fontWithName_size(&NSString::from_str(name), 14.0).is_none() {
+            return Err(format!("Registered font {name} is unavailable").into());
+        }
+    }
+    Ok(())
 }
 
 pub fn copy_text(value: &str) {
@@ -650,6 +757,14 @@ pub fn open_url(value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_typefaces_are_available_to_native_controls() {
+        register_fonts().unwrap();
+        for name in ["ChakraPetch-Bold", "Inter-Regular", "JetBrainsMono-Regular"] {
+            assert!(NSFont::fontWithName_size(&NSString::from_str(name), 14.0).is_some());
+        }
+    }
 
     #[test]
     fn panel_transition_reaches_its_target_with_eased_motion_and_opacity() {

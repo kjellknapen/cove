@@ -17,7 +17,7 @@ sha2 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPanel", "NSWindow", "NSScreen", "NSView", "NSBox", "NSTextField", "NSButton", "NSControl", "NSFont", "NSColor", "NSGraphics", "NSResponder", "NSAccessibility", "NSAccessibilityProtocols", "NSWorkspace", "NSPasteboard", "NSImage", "NSImageView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPanel", "NSWindow", "NSScreen", "NSView", "NSBox", "NSBezierPath", "NSTextField", "NSButton", "NSControl", "NSFont", "NSColor", "NSGraphics", "NSResponder", "NSAccessibility", "NSAccessibilityProtocols", "NSWorkspace", "NSPasteboard", "NSImage", "NSImageView"] }
 objc2-foundation = { version = "0.3", features = ["NSThread", "NSString", "NSGeometry"] }
 tray-icon = { version = "0.27", default-features = false }
 

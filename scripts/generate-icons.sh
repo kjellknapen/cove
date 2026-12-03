@@ -3,10 +3,10 @@ set -eu
 cd "$(dirname "$0")/.."
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT HUP INT TERM
-magick -background none assets/cove.svg -resize 144x128 PNG32:assets/cove-mark.png
-magick assets/cove-mark.png -resize 36x32 -gravity center -background none -extent 44x36 -channel RGB -fill black -colorize 100 +channel PNG32:assets/menu-bar.png
-magick -background none assets/cove.svg -resize 600x534 +repage "PNG32:$temporary/app-mark.png"
-magick -size 1024x1024 xc:none -fill '#141414' -draw 'roundrectangle 64,64,960,960,200,200' "$temporary/app-mark.png" -gravity center -composite PNG32:assets/Cove.png
+magick -background none assets/cove.svg -resize 144x144 PNG32:assets/cove-mark.png
+magick assets/cove-mark.png -resize 44x44 -gravity center -background none -extent 44x36 -channel RGB -fill black -colorize 100 +channel PNG32:assets/menu-bar.png
+magick -background none assets/cove.svg -resize 800x800 +repage "PNG32:$temporary/app-mark.png"
+magick -size 1024x1024 xc:none -fill '#151515' -draw 'roundrectangle 64,64,960,960,200,200' "$temporary/app-mark.png" -gravity center -composite PNG32:assets/Cove.png
 mkdir "$temporary/Cove.iconset"
 for size in 16 32 128 256 512; do
   for scale in 1 2; do
