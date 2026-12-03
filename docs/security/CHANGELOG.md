@@ -1,5 +1,16 @@
 # Security changelog
 
+
+## 2026-12-03 — Vale local menu bridge
+
+- Type: Config
+- Severity: Low
+- What changed: Added a same-user private Unix socket adapter for the existing native menu. Requests are bounded, checked against current process sessions and enabled menu IDs, and dispatched through existing UI handlers. The original icon returns after Vale's five-second claim expires.
+- Why: Consolidate controls without transferring service ownership or bypassing existing validation/recovery. No TCP listener, transcript access, credential copy, or automatic service restart is added.
+- Affected files: The native menu bridge and menu presentation adapters.
+- Action required: Rebuild/reopen the desktop app or Cairn status helper; no data migration.
+- Reference: The feature documentation's Vale menu integration section.
+
 ## 2026-12-02 — Add bounded observational Claude Code hooks
 
 - **Type:** Hardening

@@ -157,7 +157,7 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             native: cc
                 .winit_window()
-                .map(|_| super::macos::NativeDesktop::new(cc.egui_ctx.clone()))
+                .map(|_| super::macos::NativeDesktop::new(cc.egui_ctx.clone(), !demo))
                 .transpose()?,
         })
     }
@@ -713,7 +713,7 @@ impl Desktop {
     fn toggle_notch(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(native) = &mut self.native
-            && native.is_visible()
+            && native.is_expanded()
         {
             native.dismiss();
             self.show_notch = false;
@@ -740,6 +740,7 @@ impl eframe::App for Desktop {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                     super::macos::NativeAction::Notch => self.toggle_notch(),
+                    super::macos::NativeAction::Expand => self.show_notch = true,
                     super::macos::NativeAction::Quit => {
                         self.stop.store(true, Ordering::Relaxed);
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

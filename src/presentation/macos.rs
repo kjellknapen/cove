@@ -1,3 +1,7 @@
+use super::{
+    island::{Island, IslandMode},
+    vale::Bridge,
+};
 use crate::{
     Result,
     domain::ticket::{Column, Ticket},
@@ -5,9 +9,9 @@ use crate::{
 use eframe::egui;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSImage, NSImageView, NSPanel,
-    NSPasteboard, NSPasteboardTypeString, NSScreen, NSTextField, NSTitlePosition, NSView,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSFont,
+    NSImage, NSImageView, NSPanel, NSPasteboard, NSPasteboardTypeString, NSScreen, NSTextField,
+    NSTitlePosition, NSView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -18,6 +22,7 @@ use std::{
         Arc,
         mpsc::{self, Receiver},
     },
+    time::{Duration, Instant},
 };
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
@@ -28,6 +33,7 @@ use tray_icon::{
 pub enum NativeAction {
     Board,
     Notch,
+    Expand,
     Quit,
     Open(i64),
     Later(i64),
@@ -54,6 +60,7 @@ define_class!(
             let action = match tag {
                 -1 => NativeAction::Board,
                 -2 => NativeAction::Hide,
+                -3 => NativeAction::Expand,
                 number if number % 2 == 0 => NativeAction::Open((number / 2) as i64),
                 number => NativeAction::Later((number / 2) as i64),
             };
@@ -67,17 +74,21 @@ pub struct NativeDesktop {
     panel: Retained<NSPanel>,
     actions: Retained<PanelActions>,
     tray: TrayIcon,
+    menu: Menu,
+    bridge: Option<Bridge>,
     board_item: MenuItem,
     notch_item: MenuItem,
     quit_item: MenuItem,
     signature: Vec<(i64, u64)>,
-    hidden: Vec<(i64, u64)>,
-    forced: bool,
+    island: Island,
+    mode: IslandMode,
+    target: Option<NSRect>,
+    transition: Option<PanelTransition>,
     menu_events: Receiver<MenuEvent>,
 }
 
 impl NativeDesktop {
-    pub fn new(context: egui::Context) -> Result<Self> {
+    pub fn new(context: egui::Context, integrate_vale: bool) -> Result<Self> {
         let mtm = MainThreadMarker::new().ok_or("Desktop must start on the main thread")?;
         let allocated = PanelActions::alloc(mtm).set_ivars(ActionState {
             actions: RefCell::new(Vec::new()),
@@ -94,7 +105,8 @@ impl NativeDesktop {
         unsafe {
             panel.setReleasedWhenClosed(false);
         }
-        panel.setBackgroundColor(Some(&color(20, 20, 20)));
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setOpaque(false);
         panel.setFloatingPanel(true);
         panel.setBecomesKeyOnlyIfNeeded(true);
         panel.setHidesOnDeactivate(false);
@@ -113,10 +125,17 @@ impl NativeDesktop {
         let icon = Icon::from_rgba_with_scale(image.rgba, image.width, image.height, 2.0)?;
         let tray = TrayIconBuilder::new()
             .with_icon_templated(icon)
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu.clone()))
             .with_tooltip("Cove · agent conversations")
             .build()?;
         let (sender, menu_events) = mpsc::channel();
+        let bridge = if integrate_vale {
+            Bridge::new("cove", context.clone())
+                .map_err(|error| eprintln!("Vale bridge: {error}"))
+                .ok()
+        } else {
+            None
+        };
         MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             let _ = sender.send(event);
             context.request_repaint();
@@ -125,42 +144,57 @@ impl NativeDesktop {
             panel,
             actions,
             tray,
+            menu,
+            bridge,
             board_item,
             notch_item,
             quit_item,
             signature: Vec::new(),
-            hidden: Vec::new(),
-            forced: false,
+            island: Island::default(),
+            mode: IslandMode::Hidden,
+            target: None,
+            transition: None,
             menu_events,
         })
     }
 
     pub fn drain_actions(&mut self) -> Vec<NativeAction> {
         let mut actions = std::mem::take(&mut *self.actions.ivars().actions.borrow_mut());
-        while let Ok(event) = self.menu_events.try_recv() {
-            if event.id == *self.board_item.id() {
+        let mut events = self.bridge.as_mut().map_or_else(Vec::new, |bridge| {
+            bridge.poll(
+                &self.menu,
+                if self.signature.is_empty() {
+                    String::new()
+                } else {
+                    format!("{:02}", self.signature.len())
+                },
+                &self.tray,
+            )
+        });
+        events.extend(self.menu_events.try_iter().map(|event| event.id));
+        for id in events {
+            if id == *self.board_item.id() {
                 actions.push(NativeAction::Board);
             }
-            if event.id == *self.notch_item.id() {
+            if id == *self.notch_item.id() {
                 actions.push(NativeAction::Notch);
             }
-            if event.id == *self.quit_item.id() {
+            if id == *self.quit_item.id() {
                 actions.push(NativeAction::Quit);
             }
         }
         if actions.iter().any(|a| matches!(a, NativeAction::Hide)) {
-            self.hidden = self.signature.clone();
+            self.island.dismiss();
         }
         actions
     }
 
-    pub fn is_visible(&self) -> bool {
-        self.panel.isVisible()
+    pub fn is_expanded(&self) -> bool {
+        self.mode == IslandMode::Expanded
     }
 
     pub fn dismiss(&mut self) {
-        self.hidden = self.signature.clone();
-        self.panel.orderOut(None);
+        self.island.dismiss();
     }
 
     pub fn update(&mut self, tickets: &[Ticket], forced: bool, enabled: bool) {
@@ -172,167 +206,346 @@ impl NativeDesktop {
                 std::cmp::Reverse(t.occurred_at()),
             )
         });
+        let now = Instant::now();
+        let mode = self.island.update(&tickets, forced, enabled, now);
         let signature: Vec<_> = tickets
             .iter()
             .map(|t| (t.number, t.attention_at()))
             .collect();
-        let changed = signature != self.signature || forced != self.forced;
-        self.tray.set_title(Some(if tickets.is_empty() {
-            String::new()
-        } else {
-            format!("{:02}", tickets.len())
-        }));
+        let changed = signature != self.signature || mode != self.mode;
+        if signature != self.signature {
+            self.tray.set_title(Some(if tickets.is_empty() {
+                String::new()
+            } else {
+                format!("{:02}", tickets.len())
+            }));
+        }
         self.signature = signature;
-        self.forced = forced;
-        if !forced && (!enabled || tickets.is_empty() || self.signature == self.hidden) {
-            self.panel.orderOut(None);
+        self.mode = mode;
+        if mode == IslandMode::Hidden {
+            self.animate(None, now);
             return;
         }
         let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).firstObject());
         let Some(screen) = screen else { return };
         let visible = screen.visibleFrame();
-        let width = 600.0_f64.min(visible.size.width - 32.0);
         let count = tickets.len().min(3);
-        let height = if count == 0 {
-            180.0
-        } else {
-            80.0 + count as f64 * 168.0 + 34.0
-        };
-        self.panel.setFrame_display(
-            rect(
-                visible.origin.x + (visible.size.width - width) / 2.0,
-                visible.origin.y + visible.size.height - height,
-                width,
-                height,
+        let (width, height) = match mode {
+            IslandMode::Compact => (360.0_f64, 52.0),
+            IslandMode::Notification(_) => (440.0_f64, 138.0),
+            _ => (
+                600.0_f64,
+                if count == 0 {
+                    180.0
+                } else {
+                    114.0 + count as f64 * 168.0
+                },
             ),
-            true,
+        };
+        let width = width.min(visible.size.width - 32.0);
+        let frame = rect(
+            visible.origin.x + (visible.size.width - width) / 2.0,
+            visible.origin.y + visible.size.height - height,
+            width,
+            height,
         );
-        if changed || self.panel.contentView().is_none() {
-            let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, height));
-            if let Some(image) =
-                NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(super::branding::MARK))
-            {
-                let mark = NSImageView::imageViewWithImage(&image, mtm);
-                mark.setFrame(rect(26.0, height - 50.0, 26.0, 23.1));
-                view.addSubview(&mark);
-            }
-            label(
-                &view,
-                "COVE.",
-                rect(64.0, height - 56.0, 150.0, 36.0),
-                30.0,
-                color(255, 255, 255),
-                false,
-                mtm,
-            );
-            button(
-                &view,
-                &format!("{:02} WAITING", tickets.len()),
-                rect(width - 172.0, height - 51.0, 145.0, 28.0),
-                -1,
-                true,
-                &self.actions,
-                mtm,
-            );
-            if count == 0 {
+        if changed || self.target != Some(frame) || self.panel.contentView().is_none() {
+            let view = island_view(width, height, mtm);
+            if mode == IslandMode::Expanded {
+                if let Some(image) = NSImage::initWithData(
+                    NSImage::alloc(),
+                    &NSData::with_bytes(super::branding::MARK),
+                ) {
+                    let mark = NSImageView::imageViewWithImage(&image, mtm);
+                    mark.setFrame(rect(26.0, height - 50.0, 26.0, 23.1));
+                    view.addSubview(&mark);
+                }
                 label(
                     &view,
-                    "ALL CLEAR / Nothing needs your attention.",
-                    rect(27.0, 60.0, width - 54.0, 28.0),
-                    13.0,
-                    color(157, 199, 255),
-                    true,
-                    mtm,
-                );
-            }
-            for (index, ticket) in tickets.iter().take(3).enumerate() {
-                let y = height - 80.0 - (index + 1) as f64 * 168.0 + 12.0;
-                let box_view = NSBox::new(mtm);
-                box_view.setFrame(rect(24.0, y, width - 48.0, 156.0));
-                box_view.setBoxType(NSBoxType::Custom);
-                box_view.setTitlePosition(NSTitlePosition::NoTitle);
-                box_view.setBorderWidth(0.0);
-                box_view.setFillColor(&color(38, 38, 38));
-                view.addSubview(&box_view);
-                let left = 42.0;
-                label(
-                    &view,
-                    &format!(
-                        "{} · #{:04} · {}",
-                        ticket.integration().label(),
-                        ticket.number,
-                        super::desktop::age(ticket.occurred_at())
-                    ),
-                    rect(left, y + 118.0, width - 84.0, 20.0),
-                    11.0,
-                    color(157, 199, 255),
-                    true,
-                    mtm,
-                );
-                label(
-                    &view,
-                    ticket.title(),
-                    rect(left, y + 78.0, width - 84.0, 35.0),
-                    19.0,
+                    "COVE.",
+                    rect(64.0, height - 56.0, 150.0, 36.0),
+                    30.0,
                     color(255, 255, 255),
                     false,
                     mtm,
                 );
-                label(
-                    &view,
-                    ticket.reason(),
-                    rect(left, y + 52.0, width - 84.0, 23.0),
-                    13.0,
-                    color(171, 176, 171),
-                    false,
-                    mtm,
-                );
-                let open_label = if ticket.integration() != crate::domain::ticket::Harness::Cairn {
-                    "COPY RESUME >".into()
-                } else {
-                    format!("OPEN IN {} >", ticket.integration().label())
-                };
                 button(
                     &view,
-                    &open_label,
-                    rect(left, y + 12.0, 220.0, 30.0),
-                    ticket.number as isize * 2,
+                    &format!("{:02} WAITING", tickets.len()),
+                    rect(width - 172.0, height - 51.0, 145.0, 28.0),
+                    -1,
                     true,
+                    &self.actions,
+                    mtm,
+                );
+                if count == 0 {
+                    label(
+                        &view,
+                        "ALL CLEAR / Nothing needs your attention.",
+                        rect(27.0, 60.0, width - 54.0, 28.0),
+                        13.0,
+                        color(157, 199, 255),
+                        true,
+                        mtm,
+                    );
+                }
+                for (index, ticket) in tickets.iter().take(3).enumerate() {
+                    let y = height - 80.0 - (index + 1) as f64 * 168.0 + 12.0;
+                    let box_view = NSBox::new(mtm);
+                    box_view.setFrame(rect(24.0, y, width - 48.0, 156.0));
+                    box_view.setBoxType(NSBoxType::Custom);
+                    box_view.setTitlePosition(NSTitlePosition::NoTitle);
+                    box_view.setBorderWidth(0.0);
+                    box_view.setFillColor(&color(38, 38, 38));
+                    view.addSubview(&box_view);
+                    let left = 42.0;
+                    label(
+                        &view,
+                        &format!(
+                            "{} · #{:04} · {}",
+                            ticket.integration().label(),
+                            ticket.number,
+                            super::desktop::age(ticket.occurred_at())
+                        ),
+                        rect(left, y + 118.0, width - 84.0, 20.0),
+                        11.0,
+                        color(157, 199, 255),
+                        true,
+                        mtm,
+                    );
+                    label(
+                        &view,
+                        ticket.title(),
+                        rect(left, y + 78.0, width - 84.0, 35.0),
+                        19.0,
+                        color(255, 255, 255),
+                        false,
+                        mtm,
+                    );
+                    label(
+                        &view,
+                        ticket.reason(),
+                        rect(left, y + 52.0, width - 84.0, 23.0),
+                        13.0,
+                        color(171, 176, 171),
+                        false,
+                        mtm,
+                    );
+                    let open_label =
+                        if ticket.integration() != crate::domain::ticket::Harness::Cairn {
+                            "COPY RESUME >".into()
+                        } else {
+                            format!("OPEN IN {} >", ticket.integration().label())
+                        };
+                    button(
+                        &view,
+                        &open_label,
+                        rect(left, y + 12.0, 220.0, 30.0),
+                        ticket.number as isize * 2,
+                        true,
+                        &self.actions,
+                        mtm,
+                    );
+                    button(
+                        &view,
+                        "LATER",
+                        rect(width - 142.0, y + 12.0, 94.0, 30.0),
+                        ticket.number as isize * 2 + 1,
+                        false,
+                        &self.actions,
+                        mtm,
+                    );
+                }
+                button(
+                    &view,
+                    "OPEN BOARD >",
+                    rect(24.0, 8.0, 156.0, 26.0),
+                    -1,
+                    false,
                     &self.actions,
                     mtm,
                 );
                 button(
                     &view,
-                    "LATER",
-                    rect(width - 142.0, y + 12.0, 94.0, 30.0),
-                    ticket.number as isize * 2 + 1,
+                    "HIDE",
+                    rect(width - 100.0, 8.0, 76.0, 26.0),
+                    -2,
+                    false,
+                    &self.actions,
+                    mtm,
+                );
+            } else if let IslandMode::Notification(number) = mode {
+                if let Some(ticket) = tickets.iter().find(|t| t.number == number) {
+                    label(
+                        &view,
+                        &format!(
+                            "{} · {}",
+                            ticket.integration().label(),
+                            if ticket.column() == Column::NeedsYou {
+                                "NEEDS YOU"
+                            } else {
+                                "RESPONSE READY"
+                            }
+                        ),
+                        rect(22.0, height - 33.0, width - 110.0, 18.0),
+                        11.0,
+                        color(157, 199, 255),
+                        true,
+                        mtm,
+                    );
+                    label(
+                        &view,
+                        ticket.title(),
+                        rect(22.0, 61.0, width - 44.0, 32.0),
+                        19.0,
+                        color(255, 255, 255),
+                        false,
+                        mtm,
+                    );
+                    let open_label =
+                        if ticket.integration() == crate::domain::ticket::Harness::Cairn {
+                            "OPEN IN CAIRN >"
+                        } else {
+                            "COPY RESUME >"
+                        };
+                    button(
+                        &view,
+                        open_label,
+                        rect(22.0, 18.0, 194.0, 28.0),
+                        number as isize * 2,
+                        true,
+                        &self.actions,
+                        mtm,
+                    );
+                    button(
+                        &view,
+                        "DETAILS >",
+                        rect(width - 144.0, 18.0, 122.0, 28.0),
+                        -3,
+                        false,
+                        &self.actions,
+                        mtm,
+                    );
+                    button(
+                        &view,
+                        "HIDE",
+                        rect(width - 78.0, height - 36.0, 56.0, 24.0),
+                        -2,
+                        false,
+                        &self.actions,
+                        mtm,
+                    );
+                }
+            } else {
+                let waiting = tickets
+                    .iter()
+                    .filter(|t| t.column() == Column::NeedsYou)
+                    .count();
+                button(
+                    &view,
+                    &format!("COVE.  /  {waiting:02} NEED YOU  >"),
+                    rect(8.0, 8.0, width - 16.0, height - 16.0),
+                    -3,
                     false,
                     &self.actions,
                     mtm,
                 );
             }
-            button(
-                &view,
-                "OPEN BOARD >",
-                rect(24.0, 8.0, 156.0, 26.0),
-                -1,
-                false,
-                &self.actions,
-                mtm,
-            );
-            button(
-                &view,
-                "HIDE",
-                rect(width - 100.0, 8.0, 76.0, 26.0),
-                -2,
-                false,
-                &self.actions,
-                mtm,
-            );
             self.panel.setContentView(Some(&view));
         }
-        self.panel.orderFrontRegardless();
+        self.animate(Some(frame), now);
     }
+
+    fn animate(&mut self, target: Option<NSRect>, now: Instant) {
+        if self.target != target {
+            let mut from = self.panel.frame();
+            let from_alpha = if self.panel.isVisible() {
+                self.panel.alphaValue()
+            } else {
+                from = target.unwrap_or(from);
+                from.origin.y += 12.0;
+                0.0
+            };
+            let mut to = target.unwrap_or(from);
+            if target.is_none() {
+                to.origin.y += 12.0;
+            }
+            self.transition = Some(PanelTransition {
+                from,
+                to,
+                from_alpha,
+                to_alpha: if target.is_some() { 1.0 } else { 0.0 },
+                started: now,
+            });
+            self.target = target;
+        }
+        if let Some(transition) = &self.transition {
+            let progress =
+                if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+                    1.0
+                } else {
+                    (now.duration_since(transition.started).as_secs_f64() / 0.24).min(1.0)
+                };
+            let (frame, alpha) = transition.sample(progress);
+            self.panel.setFrame_display(frame, true);
+            self.panel.setAlphaValue(alpha);
+            if progress < 1.0 {
+                self.actions
+                    .ivars()
+                    .context
+                    .request_repaint_after(Duration::from_millis(16));
+            } else {
+                self.transition = None;
+            }
+        }
+        if target.is_some() || self.transition.is_some() {
+            if !self.panel.isVisible() {
+                self.panel.orderFrontRegardless();
+            }
+        } else {
+            self.panel.orderOut(None);
+        }
+    }
+}
+
+struct PanelTransition {
+    from: NSRect,
+    to: NSRect,
+    from_alpha: f64,
+    to_alpha: f64,
+    started: Instant,
+}
+
+impl PanelTransition {
+    fn sample(&self, progress: f64) -> (NSRect, f64) {
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        let blend = |from: f64, to: f64| from + (to - from) * eased;
+        (
+            rect(
+                blend(self.from.origin.x, self.to.origin.x),
+                blend(self.from.origin.y, self.to.origin.y),
+                blend(self.from.size.width, self.to.size.width),
+                blend(self.from.size.height, self.to.size.height),
+            ),
+            blend(self.from_alpha, self.to_alpha),
+        )
+    }
+}
+
+fn island_view(width: f64, height: f64, mtm: MainThreadMarker) -> Retained<NSView> {
+    let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, height));
+    let background = NSBox::new(mtm);
+    background.setFrame(rect(0.0, 0.0, width, height));
+    background.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    background.setBoxType(NSBoxType::Custom);
+    background.setTitlePosition(NSTitlePosition::NoTitle);
+    background.setBorderWidth(0.0);
+    background.setCornerRadius(18.0);
+    background.setFillColor(&color(20, 20, 20));
+    view.addSubview(&background);
+    view
 }
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
@@ -383,6 +596,7 @@ fn button(
     background.setBoxType(NSBoxType::Custom);
     background.setTitlePosition(NSTitlePosition::NoTitle);
     background.setBorderWidth(0.0);
+    background.setCornerRadius(6.0);
     let fill = if primary {
         color(157, 199, 255)
     } else {
@@ -431,4 +645,25 @@ pub fn open_url(value: &str) -> Result<()> {
         return Err("Could not open Cairn in your browser".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_transition_reaches_its_target_with_eased_motion_and_opacity() {
+        let transition = PanelTransition {
+            from: rect(0.0, 0.0, 440.0, 138.0),
+            to: rect(40.0, 86.0, 360.0, 52.0),
+            from_alpha: 1.0,
+            to_alpha: 0.0,
+            started: Instant::now(),
+        };
+        assert_eq!(transition.sample(0.0), (transition.from, 1.0));
+        let (frame, alpha) = transition.sample(0.5);
+        assert_eq!(frame, rect(35.0, 75.25, 370.0, 62.75));
+        assert_eq!(alpha, 0.125);
+        assert_eq!(transition.sample(1.0), (transition.to, 0.0));
+    }
 }
